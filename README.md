@@ -31,9 +31,31 @@
 
 ## 安装
 
-### 从 GitHub Release 安装（推荐）
+### 原生 APK（推荐，iStoreOS / OpenWrt 25.12+）
 
-下载 Release 里的 `luci-app-bbr-<版本>.tar.gz`，上传到路由器后执行：
+从 [Release v1.1.0](https://github.com/ET-010/luci-app-bbr/releases/tag/v1.1.0) 下载 `luci-app-bbr-1.1.0-r1.apk` 和 `luci-app-bbr.pem`，在路由器上执行：
+
+```sh
+# 1) 导入发布公钥（只需一次）
+wget -O /etc/apk/keys/luci-app-bbr.pem \
+  https://github.com/ET-010/luci-app-bbr/releases/download/v1.1.0/luci-app-bbr.pem
+
+# 2) 下载并安装 APK（依赖 luci-base、rpcd、rpcd-mod-file 由 apk 自动解析）
+wget -O /tmp/luci-app-bbr-1.1.0-r1.apk \
+  https://github.com/ET-010/luci-app-bbr/releases/download/v1.1.0/luci-app-bbr-1.1.0-r1.apk
+apk update
+apk add /tmp/luci-app-bbr-1.1.0-r1.apk
+```
+
+- APK SHA256：`7048cb6e4ebb02a9a463adfeefce3868cffab68d880444a4f405b22e79b91826`
+- 公钥 SHA256：`5611cc37824e58d48d8618b2cec8840bd4189539a257f400a46bf18340283856`
+- 可手动校验签名：`apk --keys-dir /etc/apk/keys verify -v /tmp/luci-app-bbr-1.1.0-r1.apk`
+
+卸载：`apk del luci-app-bbr`（移除插件，保留 BBR 模块与 sysctl 配置）。
+
+### 脚本安装包（tar.gz，备用）
+
+下载 Release 里的 `luci-app-bbr-1.1.0.tar.gz`，上传到路由器后执行：
 
 ```sh
 cd /tmp
@@ -41,8 +63,6 @@ tar -xzf luci-app-bbr-1.1.0.tar.gz
 cd luci-app-bbr
 sh install.sh
 ```
-
-> 仓库为私有仓库时，直接下载 Release 资产需要 GitHub 登录或带 token；可在已登录 GitHub 的浏览器下载后再上传到路由器。
 
 安装完成后刷新 LuCI，在 **系统 → BBR 加速** 打开页面。如遇到菜单不可见，退出 LuCI 重新登录（rpcd 会重载 ACL）。
 
@@ -84,6 +104,9 @@ sysctl net.ipv4.tcp_congestion_control net.ipv4.tcp_available_congestion_control
 
 ## 卸载
 
+- APK 安装：`apk del luci-app-bbr`
+- 脚本安装：
+
 ```sh
 cd /tmp/luci-app-bbr
 sh uninstall.sh
@@ -102,6 +125,12 @@ luci-app-bbr/
 ├── LICENSE
 ├── docs/
 │   └── bbr-page.png
+├── packaging/
+│   └── apk/
+│       ├── README.md
+│       ├── post-install.sh
+│       ├── pre-deinstall.sh
+│       └── luci-app-bbr.pem
 └── files/
     ├── etc/init.d/bbr-autofix
     ├── usr/libexec/bbr-ctl
@@ -112,17 +141,21 @@ luci-app-bbr/
 
 ## 发布新版本（维护者）
 
+1. 更新 `VERSION` 与包版本号，并提交推送。
+2. 按 [`packaging/apk/README.md`](packaging/apk/README.md) 构建并签名原生 APK（版本号格式 `x.y.z-r1`）。
+3. 重新打包脚本安装包并上传到 GitHub Release：
+
 ```sh
 tar -czf luci-app-bbr-1.1.0.tar.gz luci-app-bbr
 sha256sum luci-app-bbr-1.1.0.tar.gz
 ```
 
-将压缩包作为 Release 资产上传，并附上 SHA256。
+发布资产：`luci-app-bbr-<版本>-r1.apk`、`luci-app-bbr.pem`、`luci-app-bbr-<版本>.tar.gz`，并在 Release 说明中附 SHA256。
 
 ## 已验证环境
 
 - iStoreOS 25.12.7（2026122401），内核 6.12.122，x86_64，LuCI 26.356，`apk`。
-- `apk` 路径、开机服务、页面按钮、一键修复均已实测；`opkg` 与“内核内置 BBR”分支已在后端做兼容实现，未在对应实机验证。
+- 原生 APK 的安装、卸载、重装，脚本安装/卸载，开机服务，页面按钮，一键修复均已实测；`opkg` 与“内核内置 BBR”分支已在后端做兼容实现，未在对应实机验证。
 
 ## License
 
