@@ -1,0 +1,223 @@
+#!/bin/sh
+# luci-app-bbr backend helper for iStoreOS / OpenWrt.
+# Compatible with apk (OpenWrt 25.12+) and opkg (OpenWrt 24.10 and earlier).
+# Commands: status | verify | repair | auto
+
+STATE_DIR=/var/run/bbr-plugin
+LOG_FILE=$STATE_DIR/last.log
+mkdir -p "$STATE_DIR" 2>/dev/null || true
+
+log_msg() {
+  printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" "$*" >> "$LOG_FILE" 2>/dev/null || true
+  if [ -f "$LOG_FILE" ]; then
+    _n=$(wc -l < "$LOG_FILE" 2>/dev/null || echo 0)
+    if [ "$_n" -gt 100 ] 2>/dev/null; then
+      tail -n 60 "$LOG_FILE" > "$LOG_FILE.tmp" 2>/dev/null && mv "$LOG_FILE.tmp" "$LOG_FILE" 2>/dev/null
+    fi
+  fi
+  logger -t bbr-ctl "$*" 2>/dev/null || true
+}
+
+jesc() {
+  printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr '\n\r\t' '   '
+}
+
+get_cc() { cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null; }
+get_avail() { cat /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null; }
+get_qdisc() { cat /proc/sys/net/core/default_qdisc 2>/dev/null; }
+get_release() { sed -n 's/^DISTRIB_RELEASE=//p' /etc/openwrt_release 2>/dev/null | tr -d "'" | head -n 1; }
+get_distro() { sed -n 's/^DISTRIB_ID=//p' /etc/openwrt_release 2>/dev/null | tr -d "'" | head -n 1; }
+
+module_loaded() { grep -q '^tcp_bbr ' /proc/modules 2>/dev/null; }
+
+module_file_present() {
+  for _m in \
+    "/lib/modules/$(uname -r)/tcp_bbr.ko" \
+    "/lib/modules/$(uname -r)/tcp_bbr.ko.gz" \
+    "/lib/modules/$(uname -r)/tcp_bbr.ko.xz" \
+    "/lib/modules/$(uname -r)/tcp_bbr.ko.zst" \
+    "/lib/modules/$(uname -r)/kernel/net/ipv4/tcp_bbr.ko"; do
+    [ -f "$_m" ] && return 0
+  done
+  return 1
+}
+
+# True when BBR is compiled into the running kernel (available, but not a module).
+kernel_builtin_bbr() {
+  module_loaded && return 1
+  printf ' %s ' "$(get_avail)" | grep -q ' bbr '
+}
+
+bbr_supported() { module_loaded || kernel_builtin_bbr; }
+
+autofix_enabled() { [ -e /etc/rc.d/S99bbr-autofix ] || [ -e /etc/rc.d/K10bbr-autofix ]; }
+
+active_bbr() { [ "$(get_cc)" = "bbr" ] && bbr_supported; }
+
+pm_detect() {
+  if command -v apk >/dev/null 2>&1; then
+    echo apk
+  elif command -v opkg >/dev/null 2>&1; then
+    echo opkg
+  else
+    echo none
+  fi
+}
+
+pkg_installed_version() {
+  case "$(pm_detect)" in
+    apk)
+      apk list -I 2>/dev/null | awk '$1 ~ /^kmod-tcp-bbr-/ { print $1; exit }'
+      ;;
+    opkg)
+      opkg list-installed 2>/dev/null | awk '$1 == "kmod-tcp-bbr" { print $1 "-" $3; exit }'
+      ;;
+    *)
+      true
+      ;;
+  esac
+}
+
+refresh_pkg_index() {
+  case "$(pm_detect)" in
+    apk) apk update >/dev/null 2>&1 || true ;;
+    opkg) opkg update >/dev/null 2>&1 || true ;;
+  esac
+}
+
+persist_ok() {
+  grep -q '^net.ipv4.tcp_congestion_control=bbr' /etc/sysctl.conf 2>/dev/null || return 1
+  grep -q '^net.core.default_qdisc=fq' /etc/sysctl.conf 2>/dev/null || return 1
+  if kernel_builtin_bbr; then
+    return 0
+  fi
+  grep -q '^tcp_bbr$' /etc/modules.d/tcp-bbr 2>/dev/null || return 1
+  return 0
+}
+
+bbr_ok() {
+  [ "$(get_cc)" = "bbr" ] || return 1
+  [ "$(get_qdisc)" = "fq" ] || return 1
+  bbr_supported || return 1
+  persist_ok || return 1
+  return 0
+}
+
+status_json() {
+  _k=$(uname -r)
+  _rel=$(get_release)
+  _dist=$(get_distro)
+  [ -n "$_dist" ] || _dist="OpenWrt"
+  _pm=$(pm_detect)
+  _pkg=$(pkg_installed_version)
+  [ -n "$_pkg" ] || _pkg="not-installed"
+  _mf=0; module_file_present && _mf=1
+  _ml=0; module_loaded && _ml=1
+  _bi=0; kernel_builtin_bbr && _bi=1
+  _act=0; active_bbr && _act=1
+  _pers=0; persist_ok && _pers=1
+  _ok=0; bbr_ok && _ok=1
+  _auto=0; autofix_enabled && _auto=1
+  _msg=$(tail -n 1 "$LOG_FILE" 2>/dev/null)
+  printf '{"ok":%s,"active":%s,"kernel":"%s","distro":"%s","release":"%s","pm":"%s","pkg":"%s","module_file":%s,"module_loaded":%s,"builtin":%s,"current":"%s","available":"%s","qdisc":"%s","persistent":%s,"autofix":%s,"last":"%s"}\n' \
+    "$_ok" "$_act" "$(jesc "$_k")" "$(jesc "$_dist")" "$(jesc "$_rel")" "$(jesc "$_pm")" "$(jesc "$_pkg")" \
+    "$_mf" "$_ml" "$_bi" "$(jesc "$(get_cc)")" "$(jesc "$(get_avail)")" "$(jesc "$(get_qdisc)")" "$_pers" "$_auto" "$(jesc "$_msg")"
+}
+
+ensure_persist() {
+  mkdir -p /etc/modules.d /etc/sysctl.d 2>/dev/null || true
+  if ! kernel_builtin_bbr; then
+    grep -q '^tcp_bbr$' /etc/modules.d/tcp-bbr 2>/dev/null || printf 'tcp_bbr\n' >> /etc/modules.d/tcp-bbr
+  fi
+  grep -q '^net.ipv4.tcp_congestion_control=bbr' /etc/sysctl.conf 2>/dev/null || printf 'net.ipv4.tcp_congestion_control=bbr\n' >> /etc/sysctl.conf
+  grep -q '^net.core.default_qdisc=fq' /etc/sysctl.conf 2>/dev/null || printf 'net.core.default_qdisc=fq\n' >> /etc/sysctl.conf
+}
+
+load_module() {
+  bbr_supported && return 0
+  if command -v modprobe >/dev/null 2>&1; then
+    modprobe tcp_bbr >/dev/null 2>&1 || true
+  fi
+  bbr_supported && return 0
+  for _m in \
+    "/lib/modules/$(uname -r)/tcp_bbr.ko" \
+    "/lib/modules/$(uname -r)/tcp_bbr.ko.gz" \
+    "/lib/modules/$(uname -r)/tcp_bbr.ko.xz" \
+    "/lib/modules/$(uname -r)/tcp_bbr.ko.zst"; do
+    if [ -f "$_m" ]; then
+      insmod "$_m" >/dev/null 2>&1 || true
+    fi
+  done
+  bbr_supported
+}
+
+install_kmod() {
+  _pm=$(pm_detect)
+  case "$_pm" in
+    apk) _out=$(apk add --upgrade kmod-tcp-bbr 2>&1); _rc=$? ;;
+    opkg) _out=$(opkg install kmod-tcp-bbr 2>&1); _rc=$? ;;
+    *) log_msg "no supported package manager (apk/opkg) found"; return 1 ;;
+  esac
+  if module_file_present || bbr_supported; then
+    [ "$_rc" -ne 0 ] && log_msg "package manager returned $_rc but tcp_bbr is present"
+    return 0
+  fi
+  log_msg "installing kmod-tcp-bbr failed (pm=$_pm rc=$_rc): $(printf '%s' "$_out" | tail -n 2 | tr '\n' ' ')"
+  return 1
+}
+
+repair_bbr() {
+  ensure_persist
+  if ! bbr_supported; then
+    log_msg "tcp_bbr is not available for kernel $(uname -r); installing kmod-tcp-bbr"
+    if ! install_kmod; then
+      log_msg "refreshing package index and retrying kmod-tcp-bbr install"
+      refresh_pkg_index
+      install_kmod || { log_msg "unable to install kmod-tcp-bbr"; return 1; }
+    fi
+  fi
+  if ! load_module; then
+    log_msg "tcp_bbr module could not be loaded"
+    return 1
+  fi
+  sysctl -w net.core.default_qdisc=fq >/dev/null 2>&1 || echo fq > /proc/sys/net/core/default_qdisc 2>/dev/null || true
+  sysctl -w net.ipv4.tcp_congestion_control=bbr >/dev/null 2>&1 || echo bbr > /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null || true
+  if bbr_ok; then
+    log_msg "OK: BBR active (kernel $(uname -r), current=$(get_cc), qdisc=$(get_qdisc))"
+    return 0
+  fi
+  log_msg "FAILED: current=$(get_cc) qdisc=$(get_qdisc) supported=$(bbr_supported && echo yes || echo no) persistent=$(persist_ok && echo yes || echo no)"
+  return 1
+}
+
+auto_boot() {
+  bbr_ok && return 0
+  if ! bbr_supported && ! module_file_present; then
+    _i=0
+    while [ "$_i" -lt 36 ]; do
+      ping -c1 -W1 223.5.5.5 >/dev/null 2>&1 && break
+      _i=$((_i + 1))
+      sleep 5
+    done
+  fi
+  _n=1
+  while [ "$_n" -le 3 ]; do
+    bbr_ok && return 0
+    repair_bbr && return 0
+    _n=$((_n + 1))
+    sleep 20
+  done
+  log_msg "auto: BBR repair failed after retries"
+  return 1
+}
+
+case "${1:-status}" in
+  status) status_json ;;
+  verify) status_json; bbr_ok && exit 0 || exit 1 ;;
+  repair) repair_bbr; _rc=$?; status_json; exit $_rc ;;
+  auto) auto_boot ;;
+  *)
+    echo "Usage: $0 {status|verify|repair|auto}" >&2
+    exit 2
+    ;;
+esac

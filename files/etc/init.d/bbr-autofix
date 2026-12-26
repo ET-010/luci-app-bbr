@@ -1,0 +1,23 @@
+#!/bin/sh /etc/rc.common
+# One-shot boot-time BBR auto-repair service for luci-app-bbr.
+# If a firmware upgrade replaced the kernel, it waits for WAN and tries to
+# install/load the matching kmod-tcp-bbr, then applies the sysctl settings.
+
+START=99
+STOP=10
+
+start() {
+	( sleep 3; /usr/libexec/bbr-ctl auto ) >/dev/null 2>&1 &
+}
+
+stop() {
+	return 0
+}
+
+reload() {
+	start
+}
+
+boot() {
+	start
+}

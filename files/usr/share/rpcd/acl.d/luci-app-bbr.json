@@ -1,0 +1,23 @@
+{
+	"luci-app-bbr": {
+		"description": "BBR 加速：查看状态、验证以及一键安装/修复内核 BBR 模块与持久化配置",
+		"read": {
+			"file": {
+				"/usr/libexec/bbr-ctl": [ "exec" ],
+				"/usr/libexec/bbr-ctl *": [ "exec" ]
+			},
+			"ubus": {
+				"file": [ "exec" ]
+			}
+		},
+		"write": {
+			"file": {
+				"/usr/libexec/bbr-ctl": [ "exec" ],
+				"/usr/libexec/bbr-ctl *": [ "exec" ]
+			},
+			"ubus": {
+				"file": [ "exec" ]
+			}
+		}
+	}
+}

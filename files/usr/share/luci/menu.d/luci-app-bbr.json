@@ -1,0 +1,13 @@
+{
+	"admin/system/bbr": {
+		"title": "BBR 加速",
+		"order": 83,
+		"action": {
+			"type": "view",
+			"path": "bbr/status"
+		},
+		"depends": {
+			"acl": [ "luci-app-bbr" ]
+		}
+	}
+}
